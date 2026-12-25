@@ -1,12 +1,90 @@
 import { UserButton, useUser } from '@clerk/react'
-import { Mail, UserCheck } from 'lucide-react'
+import {
+  AlertCircle,
+  CheckCircle2,
+  Loader2,
+  Mail,
+  RefreshCw,
+  Server,
+  UserCheck,
+} from 'lucide-react'
+import { useEffect, useState } from 'react'
 import BrandLogo from '../components/BrandLogo'
 import LoadingSpinner from '../components/LoadingSpinner'
+import { useAuthenticatedFetch } from '../hooks/useAuthenticatedFetch'
+import { ApiError } from '../services/api'
 
 export default function DashboardPage() {
   const { isLoaded, user } = useUser()
+  const { isAuthLoaded, isSignedIn, request } = useAuthenticatedFetch()
+  const [retryCount, setRetryCount] = useState(0)
+  const [backendState, setBackendState] = useState({
+    status: 'loading',
+    data: null,
+    error: null,
+  })
 
-  if (!isLoaded) {
+  useEffect(() => {
+    if (!isLoaded || !isAuthLoaded || !isSignedIn) {
+      return undefined
+    }
+
+    const controller = new AbortController()
+
+    async function verifyBackendAuth() {
+      setBackendState({
+        status: 'loading',
+        data: null,
+        error: null,
+      })
+
+      try {
+        const data = await request('/test-auth', {
+          signal: controller.signal,
+        })
+
+        if (controller.signal.aborted) {
+          return
+        }
+
+        if (!data || typeof data.id === 'undefined') {
+          setBackendState({
+            status: 'error',
+            data: null,
+            error: 'Received an unexpected response from the backend.',
+          })
+          return
+        }
+
+        setBackendState({
+          status: 'connected',
+          data,
+          error: null,
+        })
+      } catch (error) {
+        if (error?.name === 'AbortError' || controller.signal.aborted) {
+          return
+        }
+
+        setBackendState({
+          status: 'error',
+          data: null,
+          error:
+            error instanceof ApiError
+              ? error.message
+              : 'An unexpected error occurred while connecting to the backend.',
+        })
+      }
+    }
+
+    verifyBackendAuth()
+
+    return () => {
+      controller.abort()
+    }
+  }, [isLoaded, isAuthLoaded, isSignedIn, request, retryCount])
+
+  if (!isLoaded || !isAuthLoaded) {
     return <LoadingSpinner label="Loading your dashboard..." />
   }
 
@@ -58,9 +136,90 @@ export default function DashboardPage() {
             </p>
             <p className="mt-1 text-sm text-slate-600">
               Your Clerk authentication flow is active. Internship application
-              tracking and API integration will be added here next.
+              tracking will be added here next.
             </p>
           </div>
+
+          <section
+            aria-label="Backend connection status"
+            className="mt-6 rounded-lg border border-slate-200 bg-white p-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Server className="h-4 w-4 text-indigo-600" aria-hidden="true" />
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Backend Connection
+                </h2>
+              </div>
+
+              {backendState.status === 'loading' && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium text-slate-600">
+                  <Loader2
+                    className="h-3.5 w-3.5 animate-spin text-indigo-600"
+                    aria-hidden="true"
+                  />
+                  Connecting...
+                </span>
+              )}
+
+              {backendState.status === 'connected' && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700">
+                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Connected
+                </span>
+              )}
+
+              {backendState.status === 'error' && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-xs font-medium text-red-700">
+                  <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                  Disconnected
+                </span>
+              )}
+            </div>
+
+            {backendState.status === 'connected' && backendState.data && (
+              <dl className="mt-4 grid gap-3 border-t border-slate-100 pt-4 text-sm sm:grid-cols-3">
+                <div>
+                  <dt className="text-xs font-medium text-slate-500">
+                    Database User ID
+                  </dt>
+                  <dd className="mt-1 font-medium text-slate-900">
+                    {backendState.data.id}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-xs font-medium text-slate-500">
+                    Name (FastAPI)
+                  </dt>
+                  <dd className="mt-1 font-medium text-slate-900">
+                    {backendState.data.name ?? 'Not provided'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-xs font-medium text-slate-500">
+                    Email (FastAPI)
+                  </dt>
+                  <dd className="mt-1 font-medium text-slate-900 break-all">
+                    {backendState.data.email}
+                  </dd>
+                </div>
+              </dl>
+            )}
+
+            {backendState.status === 'error' && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
+                <p className="text-sm text-red-700">{backendState.error}</p>
+                <button
+                  type="button"
+                  onClick={() => setRetryCount((count) => count + 1)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Retry
+                </button>
+              </div>
+            )}
+          </section>
         </div>
       </main>
     </div>
