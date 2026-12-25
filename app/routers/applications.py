@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException, Depends
 from sqlalchemy.orm import Session
 from sqlalchemy import select
+from typing import Literal
 
 from app.database import get_db
 from app.models import Application
@@ -12,7 +13,11 @@ router = APIRouter(
 )
 
 @router.get("")
-def fetch_applications(status: str | None = None, company: str | None = None, db: Session = Depends(get_db)):
+def fetch_applications(status: str | None = None,
+                       company: str | None = None,
+                       sort_by: Literal["id", "company_name"] = "id",
+                       order: Literal["asc", "desc"] = "desc",
+                       db: Session = Depends(get_db)):
     query = select(Application)
     
     if status is not None:
@@ -20,6 +25,18 @@ def fetch_applications(status: str | None = None, company: str | None = None, db
         
     if company:
         query = query.where(Application.company_name.ilike(f"%{company}%"))
+        
+    sort_columns = {
+        "id": Application.id,
+        "company_name": Application.company_name
+    }
+    
+    column = sort_columns[sort_by]
+    
+    if order == "asc":
+        query = query.order_by(column.asc())
+    else:
+        query = query.order_by(column.desc())
         
     applications = db.scalars(query).all()
     
