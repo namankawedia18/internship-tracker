@@ -1,6 +1,6 @@
 import { useUser } from '@clerk/react'
 import { AlertCircle, Loader2, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import ApplicationFormModal from '../components/ApplicationFormModal'
 import ApplicationToolbar from '../components/ApplicationToolbar'
 import ApplicationsTable from '../components/ApplicationsTable'
@@ -21,12 +21,25 @@ import {
   updateApplication,
 } from '../services/applicationService'
 
+const INITIAL_SUMMARY = {
+  total: 0,
+  applied: 0,
+  interview: 0,
+  offer: 0,
+  rejected: 0,
+}
+
 function DashboardContent({ userId, isAuthLoaded, isSignedIn, request }) {
   const [applications, setApplications] = useState([])
+  const [totalItems, setTotalItems] = useState(0)
+  const [totalPages, setTotalPages] = useState(0)
+  const [summary, setSummary] = useState(INITIAL_SUMMARY)
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false)
   const [isFetching, setIsFetching] = useState(true)
   const [fetchError, setFetchError] = useState(null)
 
-  const [searchQuery, setSearchQuery] = useState('')
+  const [searchInput, setSearchInput] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [sortBy, setSortBy] = useState('id')
   const [sortOrder, setSortOrder] = useState('desc')
@@ -42,6 +55,16 @@ function DashboardContent({ userId, isAuthLoaded, isSignedIn, request }) {
   const [deleteTarget, setDeleteTarget] = useState(null)
   const [notification, setNotification] = useState(null)
 
+  const searchDebounceRef = useRef(null)
+
+  useEffect(() => {
+    return () => {
+      if (searchDebounceRef.current) {
+        window.clearTimeout(searchDebounceRef.current)
+      }
+    }
+  }, [])
+
   // Auto-dismiss transient notifications
   useEffect(() => {
     if (!notification) {
@@ -55,7 +78,7 @@ function DashboardContent({ userId, isAuthLoaded, isSignedIn, request }) {
     return () => window.clearTimeout(timer)
   }, [notification])
 
-  // Fetch paginated applications from FastAPI backend
+  // Fetch filtered, sorted, paginated applications & summary counts from FastAPI
   useEffect(() => {
     if (!isAuthLoaded || !isSignedIn || !userId) {
       return undefined
@@ -70,7 +93,14 @@ function DashboardContent({ userId, isAuthLoaded, isSignedIn, request }) {
       try {
         const data = await fetchApplications(
           request,
-          { page: currentPage, limit: pageSize },
+          {
+            page: currentPage,
+            limit: pageSize,
+            status: statusFilter || undefined,
+            company: debouncedSearch || undefined,
+            sortBy,
+            order: sortOrder,
+          },
           { signal: controller.signal },
         )
 
@@ -78,18 +108,28 @@ function DashboardContent({ userId, isAuthLoaded, isSignedIn, request }) {
           return
         }
 
-        if (!Array.isArray(data)) {
+        if (
+          !data ||
+          !Array.isArray(data.items) ||
+          typeof data.total !== 'number' ||
+          typeof data.total_pages !== 'number' ||
+          !data.summary
+        ) {
           setFetchError('Received an unexpected response from the backend.')
           setApplications([])
           return
         }
 
-        if (data.length === 0 && currentPage > 1) {
-          setCurrentPage((prev) => Math.max(1, prev - 1))
+        if (data.items.length === 0 && currentPage > 1 && data.total > 0) {
+          setCurrentPage(Math.max(1, data.total_pages || currentPage - 1))
           return
         }
 
-        setApplications(data)
+        setApplications(data.items)
+        setTotalItems(data.total)
+        setTotalPages(data.total_pages)
+        setSummary(data.summary)
+        setHasLoadedOnce(true)
       } catch (error) {
         if (error?.name === 'AbortError' || controller.signal.aborted) {
           return
@@ -119,60 +159,13 @@ function DashboardContent({ userId, isAuthLoaded, isSignedIn, request }) {
     userId,
     currentPage,
     pageSize,
+    statusFilter,
+    debouncedSearch,
+    sortBy,
+    sortOrder,
     refreshIndex,
     request,
   ])
-
-  // Apply non-paginated toolbar filters/sorting to the fetched backend page
-  const visibleApplications = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase()
-
-    const filtered = applications.filter((app) => {
-      if (statusFilter && app.status !== statusFilter) {
-        return false
-      }
-      if (query && !app.company_name.toLowerCase().includes(query)) {
-        return false
-      }
-      return true
-    })
-
-    return [...filtered].sort((a, b) => {
-      let comparison = 0
-      if (sortBy === 'company_name') {
-        comparison = a.company_name.localeCompare(b.company_name)
-      } else {
-        comparison = a.id - b.id
-      }
-
-      if (comparison === 0) {
-        return a.id - b.id
-      }
-      return sortOrder === 'asc' ? comparison : -comparison
-    })
-  }, [applications, searchQuery, statusFilter, sortBy, sortOrder])
-
-  // Only compute summary counts when page 1 provably holds the user's entire dataset
-  const summary = useMemo(() => {
-    if (isFetching || fetchError) {
-      return null
-    }
-    if (currentPage !== 1 || applications.length >= pageSize) {
-      return null
-    }
-
-    return applications.reduce(
-      (acc, item) => {
-        acc.total += 1
-        if (item.status === 'Applied') acc.applied += 1
-        else if (item.status === 'Interview') acc.interview += 1
-        else if (item.status === 'Offer') acc.offer += 1
-        else if (item.status === 'Rejected') acc.rejected += 1
-        return acc
-      },
-      { total: 0, applied: 0, interview: 0, offer: 0, rejected: 0 },
-    )
-  }, [applications, currentPage, pageSize, isFetching, fetchError])
 
   const closeFormModal = useCallback(() => {
     setFormModal({ isOpen: false, mode: 'create', application: null })
@@ -182,7 +175,7 @@ function DashboardContent({ userId, isAuthLoaded, isSignedIn, request }) {
     setDeleteTarget(null)
   }, [])
 
-  const hasActiveFilters = Boolean(searchQuery.trim() || statusFilter)
+  const hasActiveFilters = Boolean(debouncedSearch || statusFilter)
 
   const handleOpenCreate = () => {
     setFormModal({ isOpen: true, mode: 'create', application: null })
@@ -232,18 +225,45 @@ function DashboardContent({ userId, isAuthLoaded, isSignedIn, request }) {
     }
   }
 
+  const handleSearchChange = (value) => {
+    setSearchInput(value)
+    if (searchDebounceRef.current) {
+      window.clearTimeout(searchDebounceRef.current)
+    }
+    searchDebounceRef.current = window.setTimeout(() => {
+      setDebouncedSearch(value.trim())
+      setCurrentPage(1)
+    }, 300)
+  }
+
+  const handleStatusChange = (value) => {
+    setStatusFilter(value)
+    setCurrentPage(1)
+  }
+
+  const handleSortByChange = (value) => {
+    setSortBy(value)
+    setCurrentPage(1)
+  }
+
+  const handleToggleSortOrder = () => {
+    setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))
+    setCurrentPage(1)
+  }
+
   const handlePageSizeChange = (size) => {
     setPageSize(size)
     setCurrentPage(1)
   }
 
   const handleClearFilters = () => {
-    setSearchQuery('')
+    if (searchDebounceRef.current) {
+      window.clearTimeout(searchDebounceRef.current)
+    }
+    setSearchInput('')
+    setDebouncedSearch('')
     setStatusFilter('')
-  }
-
-  const handleToggleSortOrder = () => {
-    setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))
+    setCurrentPage(1)
   }
 
   return (
@@ -261,15 +281,15 @@ function DashboardContent({ userId, isAuthLoaded, isSignedIn, request }) {
           />
         )}
 
-        <SummaryCards summary={summary} isLoading={isFetching} />
+        <SummaryCards summary={summary} isLoading={isFetching && !hasLoadedOnce} />
 
         <ApplicationToolbar
-          searchQuery={searchQuery}
-          onSearchChange={setSearchQuery}
+          searchQuery={searchInput}
+          onSearchChange={handleSearchChange}
           statusFilter={statusFilter}
-          onStatusChange={setStatusFilter}
+          onStatusChange={handleStatusChange}
           sortBy={sortBy}
-          onSortByChange={setSortBy}
+          onSortByChange={handleSortByChange}
           sortOrder={sortOrder}
           onToggleSortOrder={handleToggleSortOrder}
         />
@@ -307,12 +327,12 @@ function DashboardContent({ userId, isAuthLoaded, isSignedIn, request }) {
               <span>Retry</span>
             </button>
           </div>
-        ) : applications.length === 0 ? (
+        ) : summary.total === 0 ? (
           <EmptyState onAddClick={handleOpenCreate} />
-        ) : visibleApplications.length === 0 ? (
+        ) : applications.length === 0 ? (
           <EmptyState
             title="No matching applications"
-            description="No applications on this page match your current search or status filter."
+            description="No applications match your current search or status filter."
             hasActiveFilters={hasActiveFilters}
             onClearFilters={handleClearFilters}
             onAddClick={handleOpenCreate}
@@ -320,7 +340,7 @@ function DashboardContent({ userId, isAuthLoaded, isSignedIn, request }) {
         ) : (
           <div className="space-y-3">
             <ApplicationsTable
-              applications={visibleApplications}
+              applications={applications}
               onEditClick={handleOpenEdit}
               onDeleteClick={setDeleteTarget}
             />
@@ -329,6 +349,8 @@ function DashboardContent({ userId, isAuthLoaded, isSignedIn, request }) {
               currentPage={currentPage}
               pageSize={pageSize}
               itemCountOnPage={applications.length}
+              totalItems={totalItems}
+              totalPages={totalPages}
               isLoading={isFetching}
               onPageChange={setCurrentPage}
               onPageSizeChange={handlePageSizeChange}

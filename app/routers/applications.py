@@ -1,17 +1,25 @@
-from fastapi import APIRouter, HTTPException, Depends, Query
-from sqlalchemy.orm import Session
-from sqlalchemy import select
+import math
 from typing import Literal
 
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import case, func, select
+from sqlalchemy.orm import Session
+
+from app.auth import get_current_user
 from app.database import get_db
 from app.models import Application, User
-from app.auth import get_current_user
-from app.schemas import ApplicationCreate, ApplicationUpdate
+from app.schemas import (
+    ApplicationCreate,
+    ApplicationSummary,
+    ApplicationUpdate,
+    PaginatedApplicationsResponse,
+)
 
 router = APIRouter(
     prefix="/applications",
     tags=["Applications"]
 )
+
 
 def get_user_application(
     application_id: int,
@@ -34,52 +42,97 @@ def get_user_application(
 
     return application
 
-@router.get("")
-def fetch_applications(status: str | None = None,
-                       company: str | None = None,
-                       sort_by: Literal["id", "company_name"] = "id",
-                       order: Literal["asc", "desc"] = "desc",
-                       page: int = Query(default=1, ge=1),
-                       limit: int = Query(default=10, ge=1, le=100),
-                       db: Session = Depends(get_db),
-                       current_user: User = Depends(get_current_user)):
-    
-    query = select(Application).where(
-        Application.user_id == current_user.id
+
+@router.get("", response_model=PaginatedApplicationsResponse)
+def fetch_applications(
+    status: str | None = None,
+    company: str | None = None,
+    sort_by: Literal["id", "company_name"] = "id",
+    order: Literal["asc", "desc"] = "desc",
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=10, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    # Summary counts across all applications belonging to the authenticated user
+    summary_query = select(
+        func.count(Application.id).label("total"),
+        func.coalesce(
+            func.sum(case((Application.status == "Applied", 1), else_=0)),
+            0,
+        ).label("applied"),
+        func.coalesce(
+            func.sum(case((Application.status == "Interview", 1), else_=0)),
+            0,
+        ).label("interview"),
+        func.coalesce(
+            func.sum(case((Application.status == "Offer", 1), else_=0)),
+            0,
+        ).label("offer"),
+        func.coalesce(
+            func.sum(case((Application.status == "Rejected", 1), else_=0)),
+            0,
+        ).label("rejected"),
+    ).where(Application.user_id == current_user.id)
+
+    summary_row = db.execute(summary_query).one()
+    summary = ApplicationSummary(
+        total=int(summary_row.total or 0),
+        applied=int(summary_row.applied or 0),
+        interview=int(summary_row.interview or 0),
+        offer=int(summary_row.offer or 0),
+        rejected=int(summary_row.rejected or 0),
     )
-    
-    # Filtering
-    if status is not None:
-        query = query.where(Application.status == status)
-    
-    # Searching
-    if company:
-        query = query.where(Application.company_name.ilike(f"%{company}%"))
-    
+
+    # Filtering & Searching (strictly scoped to authenticated user)
+    filters = [Application.user_id == current_user.id]
+
+    if status is not None and status.strip():
+        filters.append(Application.status == status.strip())
+
+    if company is not None and company.strip():
+        filters.append(Application.company_name.ilike(f"%{company.strip()}%"))
+
+    total_query = (
+        select(func.count(Application.id))
+        .select_from(Application)
+        .where(*filters)
+    )
+    total = int(db.scalar(total_query) or 0)
+    total_pages = math.ceil(total / limit) if total > 0 else 0
+
     # Sorting
     sort_columns = {
         "id": Application.id,
-        "company_name": Application.company_name
+        "company_name": Application.company_name,
     }
-    
     column = sort_columns[sort_by]
-    
+
+    items_query = select(Application).where(*filters)
+
     if order == "asc":
-        query = query.order_by(column.asc())
+        items_query = items_query.order_by(column.asc())
     else:
-        query = query.order_by(column.desc())
-        
+        items_query = items_query.order_by(column.desc())
+
     if sort_by != "id":
-        query = query.order_by(Application.id.asc())
-    
+        items_query = items_query.order_by(Application.id.asc())
+
     # Pagination
-    offset = (page-1) * limit
-    
-    query = query.offset(offset).limit(limit)
-        
-    applications = db.scalars(query).all()
-    
-    return applications
+    offset = (page - 1) * limit
+    items_query = items_query.offset(offset).limit(limit)
+
+    items = db.scalars(items_query).all()
+
+    return PaginatedApplicationsResponse(
+        items=items,
+        total=total,
+        page=page,
+        limit=limit,
+        total_pages=total_pages,
+        summary=summary,
+    )
+
 
 @router.get("/{application_id}")
 def fetch_application_by_id(
@@ -87,25 +140,30 @@ def fetch_application_by_id(
 ):
     return application
 
+
 @router.post("", status_code=201)
-def create_application(application: ApplicationCreate, db: Session = Depends(get_db),
-                       current_user: User = Depends(get_current_user)):
-    
+def create_application(
+    application: ApplicationCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+
     new_application = Application(
-        company_name = application.company_name,
-        role = application.role,
-        stipend = application.stipend,
-        application_date = application.application_date,
-        status = application.status,
-        job_link = str(application.job_link),
+        company_name=application.company_name,
+        role=application.role,
+        stipend=application.stipend,
+        application_date=application.application_date,
+        status=application.status,
+        job_link=str(application.job_link),
         user_id=current_user.id
     )
-    
+
     db.add(new_application)
     db.commit()
     db.refresh(new_application)
-    
+
     return new_application
+
 
 @router.put("/{application_id}")
 def update_application(
@@ -125,7 +183,7 @@ def update_application(
     db.refresh(existing_application)
 
     return existing_application
-    
+
 
 @router.delete("/{application_id}")
 def delete_application(
@@ -137,7 +195,7 @@ def delete_application(
     db.commit()
 
     return {"message": "Application deleted successfully"}
-        
+
 
 @router.patch("/{application_id}")
 def update_application_partially(
