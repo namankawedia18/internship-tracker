@@ -1,30 +1,133 @@
 import { useUser } from '@clerk/react'
-import { Info, X } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { AlertCircle, Loader2, RefreshCw } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import ApplicationFormModal from '../components/ApplicationFormModal'
 import ApplicationToolbar from '../components/ApplicationToolbar'
 import ApplicationsTable from '../components/ApplicationsTable'
 import DashboardHeader from '../components/DashboardHeader'
+import DeleteConfirmationModal from '../components/DeleteConfirmationModal'
 import EmptyState from '../components/EmptyState'
 import LoadingSpinner from '../components/LoadingSpinner'
 import Navbar from '../components/Navbar'
+import Notification from '../components/Notification'
 import Pagination from '../components/Pagination'
 import SummaryCards from '../components/SummaryCards'
-import { mockApplications } from '../data/mockApplications'
+import { useAuthenticatedFetch } from '../hooks/useAuthenticatedFetch'
+import { ApiError } from '../services/api'
+import {
+  createApplication,
+  deleteApplication,
+  fetchApplications,
+  updateApplication,
+} from '../services/applicationService'
 
-export default function DashboardPage() {
-  const { isLoaded } = useUser()
+function DashboardContent({ userId, isAuthLoaded, isSignedIn, request }) {
+  const [applications, setApplications] = useState([])
+  const [isFetching, setIsFetching] = useState(true)
+  const [fetchError, setFetchError] = useState(null)
+
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [sortBy, setSortBy] = useState('id')
   const [sortOrder, setSortOrder] = useState('desc')
   const [currentPage, setCurrentPage] = useState(1)
-  const [pageSize, setPageSize] = useState(5)
-  const [placeholderNotice, setPlaceholderNotice] = useState(null)
+  const [pageSize, setPageSize] = useState(10)
+  const [refreshIndex, setRefreshIndex] = useState(0)
 
-  const filteredAndSorted = useMemo(() => {
+  const [formModal, setFormModal] = useState({
+    isOpen: false,
+    mode: 'create',
+    application: null,
+  })
+  const [deleteTarget, setDeleteTarget] = useState(null)
+  const [notification, setNotification] = useState(null)
+
+  // Auto-dismiss transient notifications
+  useEffect(() => {
+    if (!notification) {
+      return undefined
+    }
+
+    const timer = window.setTimeout(() => {
+      setNotification(null)
+    }, 4500)
+
+    return () => window.clearTimeout(timer)
+  }, [notification])
+
+  // Fetch paginated applications from FastAPI backend
+  useEffect(() => {
+    if (!isAuthLoaded || !isSignedIn || !userId) {
+      return undefined
+    }
+
+    const controller = new AbortController()
+
+    async function loadApplications() {
+      setIsFetching(true)
+      setFetchError(null)
+
+      try {
+        const data = await fetchApplications(
+          request,
+          { page: currentPage, limit: pageSize },
+          { signal: controller.signal },
+        )
+
+        if (controller.signal.aborted) {
+          return
+        }
+
+        if (!Array.isArray(data)) {
+          setFetchError('Received an unexpected response from the backend.')
+          setApplications([])
+          return
+        }
+
+        if (data.length === 0 && currentPage > 1) {
+          setCurrentPage((prev) => Math.max(1, prev - 1))
+          return
+        }
+
+        setApplications(data)
+      } catch (error) {
+        if (error?.name === 'AbortError' || controller.signal.aborted) {
+          return
+        }
+
+        setFetchError(
+          error instanceof ApiError
+            ? error.message
+            : 'Unable to load applications. Please try again.',
+        )
+        setApplications([])
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsFetching(false)
+        }
+      }
+    }
+
+    loadApplications()
+
+    return () => {
+      controller.abort()
+    }
+  }, [
+    isAuthLoaded,
+    isSignedIn,
+    userId,
+    currentPage,
+    pageSize,
+    refreshIndex,
+    request,
+  ])
+
+  // Apply non-paginated toolbar filters/sorting to the fetched backend page
+  const visibleApplications = useMemo(() => {
     const query = searchQuery.trim().toLowerCase()
 
-    const filtered = mockApplications.filter((app) => {
+    const filtered = applications.filter((app) => {
       if (statusFilter && app.status !== statusFilter) {
         return false
       }
@@ -47,40 +150,86 @@ export default function DashboardPage() {
       }
       return sortOrder === 'asc' ? comparison : -comparison
     })
-  }, [searchQuery, statusFilter, sortBy, sortOrder])
+  }, [applications, searchQuery, statusFilter, sortBy, sortOrder])
 
-  if (!isLoaded) {
-    return <LoadingSpinner label="Loading your dashboard..." />
-  }
+  // Only compute summary counts when page 1 provably holds the user's entire dataset
+  const summary = useMemo(() => {
+    if (isFetching || fetchError) {
+      return null
+    }
+    if (currentPage !== 1 || applications.length >= pageSize) {
+      return null
+    }
 
-  const totalItems = filteredAndSorted.length
-  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize))
-  const safePage = Math.min(currentPage, totalPages)
-  const paginatedApplications = filteredAndSorted.slice(
-    (safePage - 1) * pageSize,
-    safePage * pageSize,
-  )
+    return applications.reduce(
+      (acc, item) => {
+        acc.total += 1
+        if (item.status === 'Applied') acc.applied += 1
+        else if (item.status === 'Interview') acc.interview += 1
+        else if (item.status === 'Offer') acc.offer += 1
+        else if (item.status === 'Rejected') acc.rejected += 1
+        return acc
+      },
+      { total: 0, applied: 0, interview: 0, offer: 0, rejected: 0 },
+    )
+  }, [applications, currentPage, pageSize, isFetching, fetchError])
+
+  const closeFormModal = useCallback(() => {
+    setFormModal({ isOpen: false, mode: 'create', application: null })
+  }, [])
+
+  const closeDeleteModal = useCallback(() => {
+    setDeleteTarget(null)
+  }, [])
 
   const hasActiveFilters = Boolean(searchQuery.trim() || statusFilter)
 
-  const handleSearchChange = (value) => {
-    setSearchQuery(value)
-    setCurrentPage(1)
+  const handleOpenCreate = () => {
+    setFormModal({ isOpen: true, mode: 'create', application: null })
   }
 
-  const handleStatusChange = (value) => {
-    setStatusFilter(value)
-    setCurrentPage(1)
+  const handleOpenEdit = (application) => {
+    setFormModal({ isOpen: true, mode: 'edit', application })
   }
 
-  const handleSortByChange = (value) => {
-    setSortBy(value)
-    setCurrentPage(1)
+  const handleFormSubmit = async (payload) => {
+    if (formModal.mode === 'edit' && formModal.application) {
+      await updateApplication(request, formModal.application.id, payload)
+      closeFormModal()
+      setNotification({
+        type: 'success',
+        message: 'Application updated successfully.',
+      })
+      setRefreshIndex((prev) => prev + 1)
+      return
+    }
+
+    await createApplication(request, payload)
+    closeFormModal()
+    setNotification({
+      type: 'success',
+      message: 'Application added successfully.',
+    })
+    if (currentPage !== 1) {
+      setCurrentPage(1)
+    } else {
+      setRefreshIndex((prev) => prev + 1)
+    }
   }
 
-  const handleToggleSortOrder = () => {
-    setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))
-    setCurrentPage(1)
+  const handleConfirmDelete = async (application) => {
+    await deleteApplication(request, application.id)
+    closeDeleteModal()
+    setNotification({
+      type: 'success',
+      message: `Deleted ${application.company_name} application.`,
+    })
+
+    if (applications.length === 1 && currentPage > 1) {
+      setCurrentPage((prev) => Math.max(1, prev - 1))
+    } else {
+      setRefreshIndex((prev) => prev + 1)
+    }
   }
 
   const handlePageSizeChange = (size) => {
@@ -91,25 +240,10 @@ export default function DashboardPage() {
   const handleClearFilters = () => {
     setSearchQuery('')
     setStatusFilter('')
-    setCurrentPage(1)
   }
 
-  const handleAddPlaceholder = () => {
-    setPlaceholderNotice(
-      'Add Application modal is a UI placeholder until CRUD integration.',
-    )
-  }
-
-  const handleEditPlaceholder = (app) => {
-    setPlaceholderNotice(
-      `Edit action for ${app.company_name} is a UI placeholder until CRUD integration.`,
-    )
-  }
-
-  const handleDeletePlaceholder = (app) => {
-    setPlaceholderNotice(
-      `Delete action for ${app.company_name} is a UI placeholder until CRUD integration.`,
-    )
+  const handleToggleSortOrder = () => {
+    setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))
   }
 
   return (
@@ -117,70 +251,130 @@ export default function DashboardPage() {
       <Navbar />
 
       <main className="mx-auto max-w-[1536px] space-y-4 px-4 py-6 sm:px-6 lg:px-8">
-        <DashboardHeader onAddClick={handleAddPlaceholder} />
+        <DashboardHeader onAddClick={handleOpenCreate} />
 
-        {placeholderNotice && (
-          <div
-            role="status"
-            className="flex items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-sm text-indigo-900"
-          >
-            <div className="flex items-center gap-2.5">
-              <Info className="h-4 w-4 shrink-0 text-indigo-600" aria-hidden="true" />
-              <span>{placeholderNotice}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setPlaceholderNotice(null)}
-              aria-label="Dismiss notice"
-              className="rounded-md p-1 text-indigo-700 transition-colors hover:bg-indigo-100"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
+        {notification && (
+          <Notification
+            type={notification.type}
+            message={notification.message}
+            onDismiss={() => setNotification(null)}
+          />
         )}
 
-        <SummaryCards applications={mockApplications} />
+        <SummaryCards summary={summary} isLoading={isFetching} />
 
         <ApplicationToolbar
           searchQuery={searchQuery}
-          onSearchChange={handleSearchChange}
+          onSearchChange={setSearchQuery}
           statusFilter={statusFilter}
-          onStatusChange={handleStatusChange}
+          onStatusChange={setStatusFilter}
           sortBy={sortBy}
-          onSortByChange={handleSortByChange}
+          onSortByChange={setSortBy}
           sortOrder={sortOrder}
           onToggleSortOrder={handleToggleSortOrder}
         />
 
-        {mockApplications.length === 0 ? (
-          <EmptyState onAddClick={handleAddPlaceholder} />
-        ) : paginatedApplications.length === 0 ? (
+        {isFetching ? (
+          <div className="flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-white px-6 py-16 text-center shadow-xs">
+            <Loader2
+              className="h-7 w-7 animate-spin text-indigo-600"
+              aria-hidden="true"
+            />
+            <p className="mt-3 text-sm font-medium text-slate-600">
+              Loading your applications...
+            </p>
+          </div>
+        ) : fetchError ? (
+          <div
+            role="alert"
+            className="flex flex-col items-center justify-center rounded-xl border border-rose-200 bg-white px-6 py-12 text-center shadow-xs"
+          >
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
+              <AlertCircle className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <h2 className="mt-4 text-base font-semibold text-slate-900">
+              Unable to load applications
+            </h2>
+            <p className="mt-1.5 max-w-md text-sm text-slate-600">
+              {fetchError}
+            </p>
+            <button
+              type="button"
+              onClick={() => setRefreshIndex((prev) => prev + 1)}
+              className="mt-5 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-indigo-700"
+            >
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              <span>Retry</span>
+            </button>
+          </div>
+        ) : applications.length === 0 ? (
+          <EmptyState onAddClick={handleOpenCreate} />
+        ) : visibleApplications.length === 0 ? (
           <EmptyState
-            title="No applications yet"
-            description="No applications match your current search or status filter."
+            title="No matching applications"
+            description="No applications on this page match your current search or status filter."
             hasActiveFilters={hasActiveFilters}
             onClearFilters={handleClearFilters}
-            onAddClick={handleAddPlaceholder}
+            onAddClick={handleOpenCreate}
           />
         ) : (
           <div className="space-y-3">
             <ApplicationsTable
-              applications={paginatedApplications}
-              onEditClick={handleEditPlaceholder}
-              onDeleteClick={handleDeletePlaceholder}
+              applications={visibleApplications}
+              onEditClick={handleOpenEdit}
+              onDeleteClick={setDeleteTarget}
             />
 
             <Pagination
-              currentPage={safePage}
-              totalPages={totalPages}
-              totalItems={totalItems}
+              currentPage={currentPage}
               pageSize={pageSize}
+              itemCountOnPage={applications.length}
+              isLoading={isFetching}
               onPageChange={setCurrentPage}
               onPageSizeChange={handlePageSizeChange}
             />
           </div>
         )}
       </main>
+
+      {formModal.isOpen && (
+        <ApplicationFormModal
+          key={`${formModal.mode}-${formModal.application?.id ?? 'new'}`}
+          mode={formModal.mode}
+          initialData={formModal.application}
+          onClose={closeFormModal}
+          onSubmit={handleFormSubmit}
+        />
+      )}
+
+      {deleteTarget && (
+        <DeleteConfirmationModal
+          key={deleteTarget.id}
+          application={deleteTarget}
+          onCancel={closeDeleteModal}
+          onConfirm={handleConfirmDelete}
+        />
+      )}
     </div>
+  )
+}
+
+export default function DashboardPage() {
+  const { isLoaded, user } = useUser()
+  const { isAuthLoaded, isSignedIn, request } = useAuthenticatedFetch()
+  const currentUserId = user?.id ?? null
+
+  if (!isLoaded || !isAuthLoaded) {
+    return <LoadingSpinner label="Loading your dashboard..." />
+  }
+
+  return (
+    <DashboardContent
+      key={currentUserId ?? 'signed-out'}
+      userId={currentUserId}
+      isAuthLoaded={isAuthLoaded}
+      isSignedIn={isSignedIn}
+      request={request}
+    />
   )
 }

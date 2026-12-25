@@ -3,7 +3,7 @@ import {
   ArrowUpNarrowWide,
   Search,
 } from 'lucide-react'
-import { APPLICATION_STATUSES } from '../data/mockApplications'
+import { APPLICATION_STATUSES } from '../constants/applicationStatuses'
 
 export default function ApplicationToolbar({
   searchQuery,

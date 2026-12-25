@@ -5,12 +5,16 @@ const API_BASE_URL = (
   .replace(/\/+$/, '')
 
 export class ApiError extends Error {
-  constructor(message, { status = 0, code = 'UNKNOWN_ERROR', detail = null } = {}) {
+  constructor(
+    message,
+    { status = 0, code = 'UNKNOWN_ERROR', detail = null, fieldErrors = null } = {},
+  ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
     this.detail = detail
+    this.fieldErrors = fieldErrors
   }
 }
 
@@ -36,11 +40,46 @@ async function parseResponseBody(response) {
   }
 }
 
+function extractValidationErrors(detail) {
+  if (!Array.isArray(detail)) {
+    return null
+  }
+
+  const fieldErrors = {}
+  const messages = []
+
+  for (const item of detail) {
+    if (!item || typeof item !== 'object') {
+      continue
+    }
+
+    const msg = typeof item.msg === 'string' ? item.msg : 'Invalid value'
+    const loc = Array.isArray(item.loc) ? item.loc : []
+    const fieldName =
+      loc.length > 0 && typeof loc[loc.length - 1] === 'string'
+        ? loc[loc.length - 1]
+        : null
+
+    if (fieldName && !fieldErrors[fieldName]) {
+      fieldErrors[fieldName] = msg
+    }
+
+    messages.push(fieldName ? `${fieldName}: ${msg}` : msg)
+  }
+
+  return {
+    fieldErrors: Object.keys(fieldErrors).length > 0 ? fieldErrors : null,
+    summary:
+      messages.length > 0
+        ? messages.join(' ')
+        : 'Please check the highlighted form fields.',
+  }
+}
+
 function createHttpError(status, payload) {
-  const detail =
-    payload && typeof payload === 'object' && typeof payload.detail === 'string'
-      ? payload.detail
-      : null
+  const rawDetail =
+    payload && typeof payload === 'object' ? payload.detail : null
+  const detail = typeof rawDetail === 'string' ? rawDetail : null
 
   if (status === 401) {
     return new ApiError(
@@ -53,6 +92,21 @@ function createHttpError(status, payload) {
     return new ApiError(
       detail || 'Access forbidden. A verified email address is required.',
       { status, code: 'FORBIDDEN', detail },
+    )
+  }
+
+  if (status === 422) {
+    const validation = extractValidationErrors(rawDetail)
+    return new ApiError(
+      validation?.summary ||
+        detail ||
+        'Validation failed. Please check your input.',
+      {
+        status,
+        code: 'VALIDATION_ERROR',
+        detail: rawDetail,
+        fieldErrors: validation?.fieldErrors || null,
+      },
     )
   }
 
