@@ -1,8 +1,13 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends
 from pydantic import BaseModel, HttpUrl
 from datetime import date
+from database import Base, engine, get_db
+from models import Application
+from sqlalchemy.orm import Session
+from sqlalchemy import select
 
 app = FastAPI()
+Base.metadata.create_all(bind=engine)
 
 class ApplicationCreate(BaseModel):
     company_name: str
@@ -24,93 +29,96 @@ class ApplicationUpdate(BaseModel):
 def greet():
     return {"message": "Welcome to Internship Application Tracker"}
 
-applications = [
-    {
-        "id": 1,
-        "company_name": "Google",
-        "role": "Software Engineering Intern",
-        "stipend": 50000,
-        "application_date": "2026-12-20",
-        "status": "Applied",
-        "job_link": "https://careers.google.com/"
-    },
-    {
-        "id": 2,
-        "company_name": "Microsoft",
-        "role": "Backend Developer Intern",
-        "stipend": 45000,
-        "application_date": "2026-12-22",
-        "status": "Interview Scheduled",
-        "job_link": "https://careers.microsoft.com/"
-    },
-    {
-        "id": 3,
-        "company_name": "Amazon",
-        "role": "Data Science Intern",
-        "stipend": 40000,
-        "application_date": "2026-12-23",
-        "status": "Applied",
-        "job_link": "https://www.amazon.jobs/"
-    }
-]
-
-
 @app.get("/applications")
-def fetch_applications():
+def fetch_applications(db: Session = Depends(get_db)):
+    applications = db.scalars(select(Application)).all()
+    
     return applications
     
 @app.get("/applications/{application_id}")
-def fetch_application_by_id(id: int):
-    for application in applications:
-        if application["id"] == id:
-            return application
-        
-    raise HTTPException(status_code=404, detail="Application not found")
+def fetch_application_by_id(application_id: int, db: Session = Depends(get_db)):
+    application = db.get(Application, application_id)
+    
+    if application is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    
+    return application
 
 @app.post("/applications", status_code=201)
-def create_application(application: ApplicationCreate):
-    new_id = 0
+def create_application(application: ApplicationCreate, db: Session = Depends(get_db)):
     
-    for data in applications:
-        new_id = max(new_id, data["id"])
+    new_application = Application(
+        company_name = application.company_name,
+        role = application.role,
+        stipend = application.stipend,
+        application_date = application.application_date,
+        status = application.status,
+        job_link = str(application.job_link)
+    )
     
-    application_data = application.model_dump(mode="json")
-    application_data["id"] = new_id+1
+    db.add(new_application)
+    db.commit()
+    db.refresh(new_application)
     
-    applications.append(application_data)
-    
-    return application_data
+    return new_application
 
 @app.put("/applications/{application_id}")
-def update_application(application_id: int, application: ApplicationCreate):
-    for index, data in enumerate(applications):
-        if(data["id"] == application_id):
-            updated_data = application.model_dump(mode="json")
-            updated_data["id"] = application_id
-            
-            applications[index] = updated_data
-            
-            return updated_data
+def update_application(application_id: int, application: ApplicationCreate, db: Session = Depends(get_db)):
+    existing_application = db.get(Application, application_id)
         
-    raise HTTPException(status_code=404, detail="Application not found")
+    if existing_application is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    
+    existing_application.company_name = application.company_name
+    existing_application.role = application.role
+    existing_application.stipend = application.stipend
+    existing_application.application_date = application.application_date
+    existing_application.status = application.status
+    existing_application.job_link = str(application.job_link)
+    
+    db.commit()
+    db.refresh(existing_application)
+    
+    return existing_application
+    
 
 @app.delete("/applications/{application_id}")
-def delete_application(application_id: int):
-    for index, data in enumerate(applications):
-        if data["id"] == application_id:
-            del applications[index]
-            
-            return {"message": "Application deleted successfully"}
+def delete_application(application_id: int, db: Session = Depends(get_db)):
+    application = db.get(Application, application_id)
+    
+    if application is None: 
+        raise HTTPException(status_code=404, detail="Application not found")
+    
+    db.delete(application)
+    db.commit()
+    
+    return {"message": "Application deleted successfully"}
         
-    raise HTTPException(status_code=404, detail="Application not found")
+    
 
 @app.patch("/applications/{application_id}")
-def update_application_partially(application_id: int, application: ApplicationUpdate):
-    for data in applications:
-        if(data["id"] == application_id):
-            update_data = application.model_dump(exclude_unset=True, mode="json")
-            data.update(update_data)
-            
-            return data
-        
-    raise HTTPException(status_code=404, detail="Application not found")
+def update_application_partially(
+    application_id: int,
+    application: ApplicationUpdate,
+    db: Session = Depends(get_db)
+):
+    existing_application = db.get(Application, application_id)
+
+    if existing_application is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+
+    update_data = application.model_dump(
+        exclude_unset=True,
+        exclude_none=True
+    )
+
+    for key, value in update_data.items():
+        if key == "job_link":
+            value = str(value)
+
+        setattr(existing_application, key, value)
+
+    db.commit()
+    db.refresh(existing_application)
+
+    return existing_application
