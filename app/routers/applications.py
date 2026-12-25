@@ -1,41 +1,23 @@
-from fastapi import FastAPI, HTTPException, Depends
-from pydantic import BaseModel, HttpUrl
-from datetime import date
-from database import Base, engine, get_db
-from models import Application
+from fastapi import APIRouter, HTTPException, Depends
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 
-app = FastAPI()
-Base.metadata.create_all(bind=engine)
+from app.database import get_db
+from app.models import Application
+from app.schemas import ApplicationCreate, ApplicationUpdate
 
-class ApplicationCreate(BaseModel):
-    company_name: str
-    role: str
-    stipend: int
-    application_date: date
-    status: str
-    job_link: HttpUrl
-    
-class ApplicationUpdate(BaseModel):
-    company_name: str | None = None
-    role: str | None = None
-    stipend: int | None = None
-    application_date: date | None = None
-    status: str | None = None
-    job_link: HttpUrl | None = None   
+router = APIRouter(
+    prefix="/applications",
+    tags=["Applications"]
+)
 
-@app.get("/")
-def greet():
-    return {"message": "Welcome to Internship Application Tracker"}
-
-@app.get("/applications")
+@router.get("")
 def fetch_applications(db: Session = Depends(get_db)):
     applications = db.scalars(select(Application)).all()
     
     return applications
     
-@app.get("/applications/{application_id}")
+@router.get("/{application_id}")
 def fetch_application_by_id(application_id: int, db: Session = Depends(get_db)):
     application = db.get(Application, application_id)
     
@@ -44,7 +26,7 @@ def fetch_application_by_id(application_id: int, db: Session = Depends(get_db)):
     
     return application
 
-@app.post("/applications", status_code=201)
+@router.post("", status_code=201)
 def create_application(application: ApplicationCreate, db: Session = Depends(get_db)):
     
     new_application = Application(
@@ -62,7 +44,7 @@ def create_application(application: ApplicationCreate, db: Session = Depends(get
     
     return new_application
 
-@app.put("/applications/{application_id}")
+@router.put("/{application_id}")
 def update_application(application_id: int, application: ApplicationCreate, db: Session = Depends(get_db)):
     existing_application = db.get(Application, application_id)
         
@@ -82,7 +64,7 @@ def update_application(application_id: int, application: ApplicationCreate, db: 
     return existing_application
     
 
-@app.delete("/applications/{application_id}")
+@router.delete("/{application_id}")
 def delete_application(application_id: int, db: Session = Depends(get_db)):
     application = db.get(Application, application_id)
     
@@ -96,7 +78,7 @@ def delete_application(application_id: int, db: Session = Depends(get_db)):
         
     
 
-@app.patch("/applications/{application_id}")
+@router.patch("/{application_id}")
 def update_application_partially(
     application_id: int,
     application: ApplicationUpdate,

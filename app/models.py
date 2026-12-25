@@ -1,7 +1,7 @@
 from datetime import date
 from sqlalchemy import String, Integer, Date
 from sqlalchemy.orm import Mapped, mapped_column
-from database import Base
+from app.database import Base
 
 class Application(Base):
     __tablename__="applications"
