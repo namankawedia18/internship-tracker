@@ -12,11 +12,14 @@ router = APIRouter(
 )
 
 @router.get("")
-def fetch_applications(status: str | None = None, db: Session = Depends(get_db)):
+def fetch_applications(status: str | None = None, company: str | None = None, db: Session = Depends(get_db)):
     query = select(Application)
     
     if status is not None:
         query = query.where(Application.status == status)
+        
+    if company:
+        query = query.where(Application.company_name.ilike(f"%{company}%"))
         
     applications = db.scalars(query).all()
     
