@@ -12,8 +12,13 @@ router = APIRouter(
 )
 
 @router.get("")
-def fetch_applications(db: Session = Depends(get_db)):
-    applications = db.scalars(select(Application)).all()
+def fetch_applications(status: str | None = None, db: Session = Depends(get_db)):
+    query = select(Application)
+    
+    if status is not None:
+        query = query.where(Application.status == status)
+        
+    applications = db.scalars(query).all()
     
     return applications
     
