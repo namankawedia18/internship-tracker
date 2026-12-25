@@ -4,13 +4,35 @@ from sqlalchemy import select
 from typing import Literal
 
 from app.database import get_db
-from app.models import Application
+from app.models import Application, User
+from app.auth import get_current_user
 from app.schemas import ApplicationCreate, ApplicationUpdate
 
 router = APIRouter(
     prefix="/applications",
     tags=["Applications"]
 )
+
+def get_user_application(
+    application_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+) -> Application:
+
+    query = select(Application).where(
+        Application.id == application_id,
+        Application.user_id == current_user.id
+    )
+
+    application = db.scalar(query)
+
+    if application is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Application not found"
+        )
+
+    return application
 
 @router.get("")
 def fetch_applications(status: str | None = None,
@@ -19,8 +41,12 @@ def fetch_applications(status: str | None = None,
                        order: Literal["asc", "desc"] = "desc",
                        page: int = Query(default=1, ge=1),
                        limit: int = Query(default=10, ge=1, le=100),
-                       db: Session = Depends(get_db)):
-    query = select(Application)
+                       db: Session = Depends(get_db),
+                       current_user: User = Depends(get_current_user)):
+    
+    query = select(Application).where(
+        Application.user_id == current_user.id
+    )
     
     # Filtering
     if status is not None:
@@ -54,18 +80,16 @@ def fetch_applications(status: str | None = None,
     applications = db.scalars(query).all()
     
     return applications
-    
+
 @router.get("/{application_id}")
-def fetch_application_by_id(application_id: int, db: Session = Depends(get_db)):
-    application = db.get(Application, application_id)
-    
-    if application is None:
-        raise HTTPException(status_code=404, detail="Application not found")
-    
+def fetch_application_by_id(
+    application: Application = Depends(get_user_application)
+):
     return application
 
 @router.post("", status_code=201)
-def create_application(application: ApplicationCreate, db: Session = Depends(get_db)):
+def create_application(application: ApplicationCreate, db: Session = Depends(get_db),
+                       current_user: User = Depends(get_current_user)):
     
     new_application = Application(
         company_name = application.company_name,
@@ -73,7 +97,8 @@ def create_application(application: ApplicationCreate, db: Session = Depends(get
         stipend = application.stipend,
         application_date = application.application_date,
         status = application.status,
-        job_link = str(application.job_link)
+        job_link = str(application.job_link),
+        user_id=current_user.id
     )
     
     db.add(new_application)
@@ -83,53 +108,55 @@ def create_application(application: ApplicationCreate, db: Session = Depends(get
     return new_application
 
 @router.put("/{application_id}")
-def update_application(application_id: int, application: ApplicationCreate, db: Session = Depends(get_db)):
-    existing_application = db.get(Application, application_id)
-        
-    if existing_application is None:
-        raise HTTPException(status_code=404, detail="Application not found")
-    
+def update_application(
+    application: ApplicationCreate,
+    existing_application: Application = Depends(get_user_application),
+    db: Session = Depends(get_db)
+):
+
     existing_application.company_name = application.company_name
     existing_application.role = application.role
     existing_application.stipend = application.stipend
     existing_application.application_date = application.application_date
     existing_application.status = application.status
     existing_application.job_link = str(application.job_link)
-    
+
     db.commit()
     db.refresh(existing_application)
-    
+
     return existing_application
     
 
 @router.delete("/{application_id}")
-def delete_application(application_id: int, db: Session = Depends(get_db)):
-    application = db.get(Application, application_id)
-    
-    if application is None: 
-        raise HTTPException(status_code=404, detail="Application not found")
-    
+def delete_application(
+    application: Application = Depends(get_user_application),
+    db: Session = Depends(get_db)
+):
+
     db.delete(application)
     db.commit()
-    
+
     return {"message": "Application deleted successfully"}
         
-    
 
 @router.patch("/{application_id}")
 def update_application_partially(
-    application_id: int,
     application: ApplicationUpdate,
+    existing_application: Application = Depends(get_user_application),
     db: Session = Depends(get_db)
 ):
-    existing_application = db.get(Application, application_id)
-
-    if existing_application is None:
-        raise HTTPException(status_code=404, detail="Application not found")
 
     update_data = application.model_dump(
         exclude_unset=True,
-        exclude_none=True
+        exclude_none=True,
+        include={
+            "company_name",
+            "role",
+            "stipend",
+            "application_date",
+            "status",
+            "job_link"
+        }
     )
 
     for key, value in update_data.items():
