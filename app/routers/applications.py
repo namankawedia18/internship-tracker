@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 from typing import Literal
@@ -17,15 +17,20 @@ def fetch_applications(status: str | None = None,
                        company: str | None = None,
                        sort_by: Literal["id", "company_name"] = "id",
                        order: Literal["asc", "desc"] = "desc",
+                       page: int = Query(default=1, ge=1),
+                       limit: int = Query(default=10, ge=1, le=100),
                        db: Session = Depends(get_db)):
     query = select(Application)
     
+    # Filtering
     if status is not None:
         query = query.where(Application.status == status)
-        
+    
+    # Searching
     if company:
         query = query.where(Application.company_name.ilike(f"%{company}%"))
-        
+    
+    # Sorting
     sort_columns = {
         "id": Application.id,
         "company_name": Application.company_name
@@ -37,6 +42,14 @@ def fetch_applications(status: str | None = None,
         query = query.order_by(column.asc())
     else:
         query = query.order_by(column.desc())
+        
+    if sort_by != "id":
+        query = query.order_by(Application.id.asc())
+    
+    # Pagination
+    offset = (page-1) * limit
+    
+    query = query.offset(offset).limit(limit)
         
     applications = db.scalars(query).all()
     
